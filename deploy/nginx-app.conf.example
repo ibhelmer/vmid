@@ -1,0 +1,39 @@
+# Generic additional app; copy only after replacing domain, port and certificate paths.
+# Use a UNIQUE map variable per site (or use deploy/add-nginx-app.sh to generate one).
+# This example assumes existing trusted TLS. For ACME use the helper with HTTP-01.
+# Place in Ubuntu sites-available and enable only after nginx -t.
+map $http_upgrade $ucn_connection_1ca2cdde0febfb73 {
+    default upgrade;
+    '' close;
+}
+server {
+    listen 80;
+    server_name assess.example.dk;
+    location / { return 301 https://assess.example.dk$request_uri; }
+}
+server {
+    listen 443 ssl;
+    server_name assess.example.dk;
+    ssl_certificate /etc/ssl/certs/assess.example.dk.fullchain.pem;
+    ssl_certificate_key /etc/ssl/private/assess.example.dk.key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    client_max_body_size 20m;
+    # Disable generic access logs to avoid logging OAuth query strings.
+    # Configure site-specific, redacted request logging if required.
+    access_log off;
+    location / {
+        proxy_pass http://127.0.0.1:8001;
+        proxy_http_version 1.1;
+        proxy_set_header Host assess.example.dk;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host assess.example.dk;
+        proxy_set_header X-Forwarded-Port 443;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Prefix "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $ucn_connection_1ca2cdde0febfb73;
+        proxy_read_timeout 120s;
+    }
+}

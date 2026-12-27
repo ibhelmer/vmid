@@ -4,9 +4,9 @@ Version 1.0.0 · Python/Django · PostgreSQL · OpenID Connect
 
 **Project summary (English):** A self-service VMID registry for Proxmox VE with structured nine-digit IDs, teacher-managed classes and groups, PostgreSQL, OpenID Connect, API availability checks, and Docker Compose deployment.
 
-**Installation:** [Interaktiv Ubuntu 26.04 LTS-installation](#automatisk-installation-på-ubuntu-2604-lts) · [install.sh](install.sh).
+**Installation:** [Interaktiv Ubuntu 26.04 LTS-installation](#automatisk-installation-på-ubuntu-2604-lts) · [install.sh](install.sh) · [Fælles Nginx for flere apps](#fælles-nginx-reverse-proxy-til-flere-apps).
 
-**Dokumentation:** [Teknisk dokumentation og installationsvejledning (Word)](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.0.0.docx).
+**Dokumentation:** [Teknisk dokumentation og installationsvejledning v1.1.0 (Word)](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.1.0.docx).
 
 **Forfatter:** Ib Helmer Nielsen. Kildekoden er omfattet af repositoryets eksisterende Apache 2.0-licens.
 
@@ -71,11 +71,11 @@ Django 5.2, Authlib, Psycopg 3 og PostgreSQL 17 i Docker Compose. CSS og HTML le
 
 ## Automatisk installation på Ubuntu 26.04 LTS
 
-Det interaktive installationsscript [`install.sh`](install.sh) installerer hele webtjenesten på en ny Ubuntu Server 26.04 LTS-VM. Scriptet benytter Ubuntus Docker-pakker (`docker.io`, `docker-compose-v2`) ved nyinstallation eller en eksisterende kompatibel Docker Engine med Compose v2. Det installerer PostgreSQL 17 og Django/Gunicorn som Docker-containere, Nginx på værten og efter eget valg Certbot. Database-migrationer, generering af statiske filer, serviceopstart og health checks håndteres automatisk. Installationsmappen er `/opt/ucncloud-vmid`; Compose-projektet hedder `ucncloud-vmid`.
+Det interaktive installationsscript [`install.sh`](install.sh) installerer hele webtjenesten på en Ubuntu Server 26.04 LTS-VM uden eksisterende VMID-deployment. En allerede installeret Nginx på samme vært genbruges; øvrige sites bevares. Scriptet benytter Ubuntus Docker-pakker (`docker.io`, `docker-compose-v2`) ved nyinstallation eller en eksisterende kompatibel Docker Engine med Compose v2. Det installerer PostgreSQL 17 og Django/Gunicorn som Docker-containere, Nginx på værten og efter eget valg Certbot. Database-migrationer, generering af statiske filer, serviceopstart og health checks håndteres automatisk. Installationsmappen er `/opt/ucncloud-vmid`; Compose-projektet hedder `ucncloud-vmid`.
 
 ### Forbered serveren
 
-- Opret en dedikeret Ubuntu Server 26.04 LTS-VM, fx 2 vCPU, 4 GB RAM og 30–50 GB disk. Operativsystemets IP, gateway og DNS skal være konfigureret på forhånd. Brug et DNS-navn, fx `vmid.example.dk` (udskift med det faktiske navn).
+- Opret en Ubuntu Server 26.04 LTS-app-vært, fx 2 vCPU, 4 GB RAM og 50 GB disk til VMID alene. Dimensionér fælles værten efter alle apps. Operativsystemets IP, gateway og DNS skal være konfigureret på forhånd. Brug et DNS-navn, fx `vmid.example.dk` (udskift med det faktiske navn).
 - Sørg for adgang til Ubuntu-pakker, GitHub, container registry/PyPI, den valgte OIDC-udbyder og Proxmox' HTTPS-API (typisk TCP 8006). Ubuntu-pakkerne i Universe skal være tilgængelige. DNS/clock sync skal fungere.
 - Åbn TCP 443 fra de tilladte klientnet. TCP 80 er nødvendig for Let's Encrypt HTTP-01 og anvendes også til HTTP→HTTPS-redirect. Scriptet ændrer ikke firewall, DNS, statiske IP-adresser eller andre Nginx-sites. Det konfigurerer IPv4-lyttere; en eventuel offentlig AAAA-record kræver separat IPv6-konfiguration.
 - Opret en OIDC confidential web client med authorization code flow, PKCE og den præcise redirect-URI `https://<dns-navn>/auth/callback/`. Gem client-ID og client-secret **værdi**. Vælg rolleclaim og værdier. Ved Microsoft Entra ID anbefales en tenant-specifik v2-issuer og app roles `VMID.Teacher` og `VMID.Admin` i ID-tokenets `roles`-array. Tildel de relevante konti rollerne. Generisk OIDC kan anvende andre konfigurerede værdier; se den manuelle vejledning nedenfor. OIDC-TLS skal være betroet fra webcontainerens standard-CA-bundle.
@@ -138,6 +138,66 @@ bash tests/test-installer.sh
 ```
 
 Testene afprøver inputvalidering, dotenv-format, genereret Nginx-konfiguration, health responses og certifikat/nøgle med midlertidige syntetiske data. De kræver Bash og OpenSSL, men ikke root, Docker eller ekstern netværksadgang. 57 checks er gennemført i udviklingsmiljøet; en fuld installation på Ubuntu 26.04 LTS med de faktiske UCN-systemer er ikke afprøvet i dette miljø. Udfør en installations- og accepttest i en separat VM før produktion.
+
+## Fælles Nginx reverse proxy til flere apps
+
+VMID-installationen anvender host-Nginx med én sitekonfiguration pr. DNS-navn. Den samme Nginx kan betjene flere apps på samme IP via HTTPS (SNI og `server_name`), uden at de enkelte apps skal have egne offentlige porte eller en ekstra Nginx. Applikationerne skal være betroede og have separate Compose-projekter, lokale ports, netværk og volumener. Den fælles vært er ikke HA.
+
+| DNS-navn (eksempel) | HTTPS | Lokal backend |
+|---|---|---|
+| vmid.example.dk | APP-IP:443 | 127.0.0.1:8000 |
+| assess.example.dk | APP-IP:443 | 127.0.0.1:8001 |
+| lab.example.dk | APP-IP:443 | 127.0.0.1:8002 |
+
+Alle DNS-navne peger på den samme app-værts IP. Konfigurationen anvender IPv4; ved offentlig AAAA-record kræves tilsvarende IPv6-konfiguration. Brug hvert apps faktiske offentlige HTTPS-origin og separat login-/callback-konfiguration. Nginx er ikke i sig selv et SSO- eller adgangskontrolsystem.
+
+### Tilføj en ekstra app
+
+1. Installér og start den anden applikation med egen Compose-mappe og unikt projektnavn. Bind webporten til IPv4-loopback; publicér ikke databaseporten. Hvis dens container lytter på 8080, kan uddraget af dens Compose-fil se sådan ud:
+
+   ```yaml
+   services:
+     web:
+       # Behold appens eksisterende image/build og øvrige indstillinger.
+       ports:
+         - "127.0.0.1:8001:8080"
+       restart: unless-stopped
+   ```
+
+2. Opret DNS-navnet og hav dets trusted certifikat/nøgle klar. Alternativt anvendes Let's Encrypt HTTP-01 med offentlig DNS og indgående TCP 80/443.
+3. Kør den interaktive hjælper [`deploy/add-nginx-app.sh`](deploy/add-nginx-app.sh) i repositoryets opdaterede klon på værten:
+
+   ```bash
+   sudo -i
+   cd /opt/ucncloud-vmid
+   bash deploy/add-nginx-app.sh
+   ```
+
+   Hvis VMID allerede er installeret før hjælperen blev tilføjet, kan den køres fra en ny, separat, gennemgået GitHub-klon uden at opgradere VMID eller databasen:
+
+   ```bash
+   sudo -i
+   git clone https://github.com/ibhelmer/vmid.git /root/vmid-proxy-tools
+   cd /root/vmid-proxy-tools
+   bash deploy/add-nginx-app.sh
+   ```
+
+4. Indtast FQDN, lokal backend-port (fx 8001), maksimal request body i MiB (20 som standard), proxy read timeout (120 sekunder) og TLS-metode. Hjælperen validerer loopback-listener, lokal HTTP, certifikat og konfigurationskonflikter, genererer `/etc/nginx/sites-available/app-<fqdn>.conf`, aktiverer site-symlink, kontrollerer at Nginx indlæser den nye site, og genindlæser Nginx. Den konfigurerer gængse proxy-headers og WebSocket-upgrade. Let's Encrypt bruger en separat ACME-webroot pr. FQDN og kendt/ny renewal-hook. En fejl deaktiverer kun den nyoprettede site; eksisterende apps og data bevares.
+5. Kontrollér begge apps fra en klient:
+
+   ```bash
+   curl --fail https://vmid.example.dk/health/
+   curl -I https://assess.example.dk/
+   sudo nginx -t
+   ```
+
+   Udskift eksempeldomæner med de faktiske. Test korrekt routing, OIDC/callback (hvis relevant), uploads, cookies, CSRF, certifikater og eventuelle WebSocket-/streaming-funktioner. Hjælperen tester HTTPS-forbindelse og HTTP-status, ikke en vellykket app-login. En 2xx/3xx/4xx-status alene beviser ikke, at det er den rette app.
+
+**Manuelt alternativ:** [`deploy/nginx-app.conf.example`](deploy/nginx-app.conf.example) kan kopieres til en ny, unik sitefil og tilpasses FQDN, backend-port, certifikatstier og map-variabel (unik for hvert site). Den forudsætter et eksisterende certifikat. Hvis Docker benytter NAT uden en synlig loopback-listener i `ss`, afviser hjælperen opsætning; kontrollér bindingen via Docker og anvend den manuelle fremgangsmåde. Sørg for, at den generiske app kun stoler på denne reverse proxy. Access-log er slået fra for generisk site for at undgå OAuth-query; tilpas sikker, redigeret logning, buffering og timeout efter appbehov. Ingen automatisk ændring af eksisterende default_server, firewall eller DNS.
+
+**Tests:** `bash tests/test-installer.sh` (57 checks) og `bash tests/test-nginx-app.sh` (36 checks). Bash-syntaks, input, PEM-certifikat, sitegenerering, konfliktvalidering og simulerede backend-/Nginx-statuskontroller er afprøvet. Der er ikke udført fuld live-installation med Nginx, Docker og UCN's faktiske systemer. Gennemfør accepttest på separat VM.
+
+Se den opdaterede [Word-vejledning, afsnit 10](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.1.0.docx), samt [Nginx server names](https://nginx.org/en/docs/http/server_names.html) og [Certbot Webroot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot).
 
 ## Manuel installation på UCNCloud
 

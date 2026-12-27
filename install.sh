@@ -25,10 +25,10 @@ UCNCloud VMID — Ubuntu 26.04 LTS fresh installer
 Usage: sudo bash install.sh
        bash install.sh --help
 
-Installs Docker Compose, Django, PostgreSQL, Nginx and optional Certbot.
+Installs Docker Compose, Django, PostgreSQL, a shared host Nginx and optional Certbot.
 Requires a dedicated Ubuntu server, DNS name, OIDC application registration,
 Proxmox read-only API token and either a trusted certificate or public ACME.
-No firewall changes. Does not update or overwrite an existing deployment.
+No firewall changes. Other Nginx sites are retained; existing VMID deployment is not overwritten.
 Review the script and README before running as root.
 HELP
 }
@@ -163,12 +163,33 @@ EOF
     render_proxy
     printf '    }\n}\n'
 }
+validate_nginx_config() {
+    local output
+    if ! output=$(nginx -t 2>&1); then
+        printf '%s\n' "$output" >&2
+        die "Nginx configuration test failed."
+    fi
+    printf '%s\n' "$output"
+    # Nginx can report a conflicting virtual host as a warning, not an error.
+    if grep -Fq "conflicting server name \"$FQDN\"" <<< "$output"; then
+        die "Nginx reports a conflicting virtual host for $FQDN."
+    fi
+}
+assert_site_loaded() {
+    local dump
+    dump=$(nginx -T 2>/dev/null) || die "Cannot inspect loaded Nginx configuration."
+    if ! grep -Fxq "# configuration file $LINK:" <<< "$dump" &&
+       ! grep -Fxq "# configuration file $SITE:" <<< "$dump"; then
+        die "New site is not included by nginx.conf. Review the Ubuntu site include."
+    fi
+}
 enable_site() {
     if [[ $SITE_ENABLED == 0 ]]; then
         ln -s "$SITE" "$LINK"
         SITE_ENABLED=1
     fi
-    nginx -t
+    validate_nginx_config
+    assert_site_loaded
     systemctl enable --now nginx
     systemctl reload nginx
 }
@@ -336,7 +357,11 @@ main() {
     STEP="install operating-system packages"
     log "Installing Ubuntu packages (no distribution upgrade)"
     apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl openssl nginx iproute2
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates curl openssl iproute2
+    # Keep an already installed host Nginx and its other virtual hosts.
+    if ! command -v nginx >/dev/null; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends nginx
+    fi
     if ! command -v docker >/dev/null; then
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker.io docker-compose-v2
     elif ! local_docker compose version >/dev/null 2>&1; then
@@ -360,7 +385,9 @@ main() {
         die "Existing Docker project resources found; protect the database and recover manually."
     fi
     [[ -z $(ss -H -ltn "sport = :$WEB_PORT") ]] || die "Local port $WEB_PORT is in use."
-    nginx -t
+    [[ -d /etc/nginx/sites-available && -d /etc/nginx/sites-enabled ]] ||
+        die "The host Nginx must use Ubuntu's sites-available/sites-enabled layout."
+    validate_nginx_config
     if nginx -T 2>/dev/null | awk -v domain="$FQDN" '
         $1=="server_name" { for (i=2;i<=NF;i++) { gsub(/;$/, "", $i); if (tolower($i)==domain) found=1 } }
         END { exit !found }'; then
