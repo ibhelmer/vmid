@@ -4,6 +4,8 @@ Version 1.0.0 · Python/Django · PostgreSQL · OpenID Connect
 
 **Project summary (English):** A self-service VMID registry for Proxmox VE with structured nine-digit IDs, teacher-managed classes and groups, PostgreSQL, OpenID Connect, API availability checks, and Docker Compose deployment.
 
+**Installation:** [Interaktiv Ubuntu 26.04 LTS-installation](#automatisk-installation-på-ubuntu-2604-lts) · [install.sh](install.sh).
+
 **Dokumentation:** [Teknisk dokumentation og installationsvejledning (Word)](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.0.0.docx).
 
 **Forfatter:** Ib Helmer Nielsen. Kildekoden er omfattet af repositoryets eksisterende Apache 2.0-licens.
@@ -67,7 +69,77 @@ Underviserens browser ── HTTPS ── Nginx/reverse proxy
 
 Django 5.2, Authlib, Psycopg 3 og PostgreSQL 17 i Docker Compose. CSS og HTML leveres lokalt; ingen browser-CDN eller eksterne scripts. Der er ikke noget lokalt password-login. Produktionsindstillingerne kræver HTTPS, server-side sessions, CSRF, sikre cookie-flags og TLS-certifikatvalidering.
 
-## Installation på UCNCloud
+## Automatisk installation på Ubuntu 26.04 LTS
+
+Det interaktive installationsscript [`install.sh`](install.sh) installerer hele webtjenesten på en ny Ubuntu Server 26.04 LTS-VM. Scriptet benytter Ubuntus Docker-pakker (`docker.io`, `docker-compose-v2`) ved nyinstallation eller en eksisterende kompatibel Docker Engine med Compose v2. Det installerer PostgreSQL 17 og Django/Gunicorn som Docker-containere, Nginx på værten og efter eget valg Certbot. Database-migrationer, generering af statiske filer, serviceopstart og health checks håndteres automatisk. Installationsmappen er `/opt/ucncloud-vmid`; Compose-projektet hedder `ucncloud-vmid`.
+
+### Forbered serveren
+
+- Opret en dedikeret Ubuntu Server 26.04 LTS-VM, fx 2 vCPU, 4 GB RAM og 30–50 GB disk. Operativsystemets IP, gateway og DNS skal være konfigureret på forhånd. Brug et DNS-navn, fx `vmid.example.dk` (udskift med det faktiske navn).
+- Sørg for adgang til Ubuntu-pakker, GitHub, container registry/PyPI, den valgte OIDC-udbyder og Proxmox' HTTPS-API (typisk TCP 8006). Ubuntu-pakkerne i Universe skal være tilgængelige. DNS/clock sync skal fungere.
+- Åbn TCP 443 fra de tilladte klientnet. TCP 80 er nødvendig for Let's Encrypt HTTP-01 og anvendes også til HTTP→HTTPS-redirect. Scriptet ændrer ikke firewall, DNS, statiske IP-adresser eller andre Nginx-sites. Det konfigurerer IPv4-lyttere; en eventuel offentlig AAAA-record kræver separat IPv6-konfiguration.
+- Opret en OIDC confidential web client med authorization code flow, PKCE og den præcise redirect-URI `https://<dns-navn>/auth/callback/`. Gem client-ID og client-secret **værdi**. Vælg rolleclaim og værdier. Ved Microsoft Entra ID anbefales en tenant-specifik v2-issuer og app roles `VMID.Teacher` og `VMID.Admin` i ID-tokenets `roles`-array. Tildel de relevante konti rollerne. Generisk OIDC kan anvende andre konfigurerede værdier; se den manuelle vejledning nedenfor. OIDC-TLS skal være betroet fra webcontainerens standard-CA-bundle.
+- Opret den dedikerede **read-only** Proxmox API-token som beskrevet nedenfor under Proxmox API. Sørg for cluster-dækkende læseadgang, inkl. både bruger- og token-ACL ved privilege separation. Hav token-ID og secret klar. Hvis Proxmox har egen cluster-CA, kopiér kun den offentlige `/etc/pve/pve-root-ca.pem` til Ubuntu-serveren.
+- Vælg TLS: **1)** eksisterende institutionscertifikat (PEM full-chain, ukrypteret privat nøgle, evt. offentlig CA-fil til verificering) eller **2)** Let's Encrypt (DNS-navnet skal være offentligt resolverbart og ACME HTTP-01 skal nå TCP 80 på værten). Ved institutionscertifikat sørger driften selv for fornyelse og efterfølgende Nginx-reload. Private nøgler og secrets må ikke lægges i Git.
+
+### Start installationen
+
+Download og gennemgå scriptet, før det køres med root-rettigheder:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends curl ca-certificates
+curl --fail --location --output install.sh https://raw.githubusercontent.com/ibhelmer/vmid/main/install.sh
+less install.sh
+sudo bash install.sh
+```
+
+Alternativt: klon repoet og kør `sudo bash install.sh` fra den klonede mappe. Scriptet kloner den aktuelle `main`-gren til den faste installationsmappe. Det er et installationsscript, ikke et versionslåst release- eller opdateringsværktøj. Brug `bash install.sh --help` for hjælp.
+
+Scriptet spørger efter det offentlige DNS-navn, lokal webport (standard 8000), OIDC-udbyder/issuer/client-ID/secret/scopes og rolleclaim/-værdier, Proxmox-URL/token-ID/secret og evt. offentlig CA-fil samt TLS-metode og nødvendige certifikatoplysninger. Ved Let's Encrypt spørger det også efter konto-mail og accept af vilkår. Der vises en opsummering før ændringerne foretages. PostgreSQL-bruger og database hedder begge `vmid`; adgangskode og Django SECRET_KEY genereres kryptografisk. Secrets indtastes skjult og ligger i den root-beskyttede `/opt/ucncloud-vmid/.env` (0600), ikke i repositoryet. Docker- og root-administratorer har fortsat privilegeret adgang til runtime-konfigurationen. På grund af Compose dotenv-formatet accepteres ikke enkeltanførselstegn, backslash eller kontroltegn i indtastede værdier.
+
+Scriptet kontrollerer OIDC-discovery og issuer i webcontaineren, læser Proxmox-inventaret og afprøver det præcise VMID-availability-endpoint uden at oprette VM'er. Docker Compose venter på sund database/webtjeneste; derefter testes HTTPS med certifikatvalidering gennem den lokale Nginx. Applikationens HTTP-port bindes kun til loopback, og PostgreSQL har ingen publiceret port. Ved Let's Encrypt aktiveres certifikatfornyelsestimer og Nginx-reload-hook. Docker og Nginx aktiveres til opstart ved reboot.
+
+### Efter installation
+
+Åbn `https://<dns-navn>/` og test login som administrator/underviser samt afvisning af en konto uden rolle. Kontrollér en kendt VM i Proxmox-inventaret, reservation og de øvrige funktioner beskrevet under accepttest nedenfor. Health checks er ikke et bevis for korrekt OIDC client-secret, rolleclaims, komplet ACL-scope eller klient-DNS/firewall.
+
+Status, logs og backup (kør i root-shell; adgang til installationsmappen er begrænset):
+
+```bash
+sudo -i
+cd /opt/ucncloud-vmid
+docker compose -p ucncloud-vmid ps
+docker compose -p ucncloud-vmid logs --tail=100 web db
+nginx -t
+curl --fail --silent https://<dns-navn>/health/
+# Følg desuden institutionens backup- og restore-procedure:
+docker compose -p ucncloud-vmid exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > vmid-backup.dump
+```
+
+Brug `curl --cacert <CA-fil>` ved en privat, betroet institutions-CA; slå ikke TLS-validering fra. Opbevar DB-backup, `.env` og relevante certifikater/nøgler sikkert, krypteret og med adgangskontrol. Certbot-fornyelse kan afprøves med `sudo certbot renew --dry-run` ved Let's Encrypt. Planlæg almindelige OS-, container- og dependency-opdateringer samt backup- og restore-test før produktionsbrug.
+
+### Hvis installationen afbrydes
+
+Scriptet er **fresh-install-only**. Det afviser en eksisterende installationsmappe, Nginx-site eller Compose-projekt/databasevolume. Ved fejl bevares filer, konfiguration og PostgreSQL-data; den nye Nginx-site deaktiveres om nødvendigt. Slet aldrig volumen eller brug `docker compose down -v` som fejlsøgning. Når en installation er startet, skal den færdiggøres ved hjælp af den manuelle vejledning frem for at genkøre scriptet ukritisk.
+
+1. Læs fejltrinnet i installationens output. Hvis applikationsmappen blev oprettet: `sudo -i`, `cd /opt/ucncloud-vmid`; kontrollér `.env` lokalt og kør `docker compose -p ucncloud-vmid config --quiet`. Del ikke ukrypterede secrets/logs.
+2. Ved database-/appfejl: kontrollér `docker compose -p ucncloud-vmid ps` og logs; behold den oprindelige databaseadgangskode. En ændring af PostgreSQL-password i `.env` alene ændrer **ikke** adgangskoden i en eksisterende database.
+3. Ved OIDC/Proxmox-fejl: ret de relevante indstillinger eller CA/ACL/DNS. Byg/start med `docker compose -p ucncloud-vmid up -d --build --wait --wait-timeout 240`. Kontrollér faktisk login og Proxmox-forbindelse.
+4. Ved certifikat-/proxyfejl: skaf et gyldigt certifikat og færdiggør HTTPS ud fra `deploy/nginx.conf.example`. Kontrollér, at `/etc/nginx/sites-available/ucncloud-vmid.conf` indeholder den færdige TLS-konfiguration, ikke blot ACME challenge-konfigurationen. Aktivér kun korrekt site-symlink efter kontrol; kør `nginx -t` og reload Nginx. Ved eventuel Let's Encrypt-fejl følg Certbots driftvejledning, inklusive renewal-hook.
+5. Undersøg eventuelle restfiler eller eksisterende Docker-ressourcer, og tag backup før en ny installation. En opgradering eller migration af eksisterende installation skal planlægges separat.
+
+### Installerens tests
+
+```bash
+bash -n install.sh
+bash -n tests/test-installer.sh
+bash tests/test-installer.sh
+```
+
+Testene afprøver inputvalidering, dotenv-format, genereret Nginx-konfiguration, health responses og certifikat/nøgle med midlertidige syntetiske data. De kræver Bash og OpenSSL, men ikke root, Docker eller ekstern netværksadgang. 57 checks er gennemført i udviklingsmiljøet; en fuld installation på Ubuntu 26.04 LTS med de faktiske UCN-systemer er ikke afprøvet i dette miljø. Udfør en installations- og accepttest i en separat VM før produktion.
+
+## Manuel installation på UCNCloud
 
 Anbefalet: selvstændig Linux-VM (fx Ubuntu Server 26.04 LTS eller Debian), indledningsvis 2 vCPU, 4 GB RAM og 30–50 GB disk; kapacitetsforslag, ikke en målt minimumskravsspecifikation. Installér Docker Engine og Docker Compose v2 samt Nginx/reverse proxy efter organisationens retningslinjer. VM'en skal kunne nå Proxmox-managementnettet og OIDC-udbyderen. Browseren skal have adgang til applikationens HTTPS-adresse og OIDC-udbyderen. PostgreSQL publiceres ikke på en netværksport.
 
