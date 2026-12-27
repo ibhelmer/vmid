@@ -108,10 +108,10 @@ write_env() {
 }
 compose() {
     # Ignore ambient DOCKER_HOST/CONTEXT and .env variable overrides.
-    env -i PATH="$PATH" HOME=/root docker compose --project-name "$PROJECT" \
+    env -i PATH="$PATH" HOME=/root docker --host unix:///var/run/docker.sock compose --project-name "$PROJECT" \
         --project-directory "$APP_DIR" --env-file "$APP_DIR/.env" "$@"
 }
-local_docker() { env -i PATH="$PATH" HOME=/root docker "$@"; }
+local_docker() { env -i PATH="$PATH" HOME=/root docker --host unix:///var/run/docker.sock "$@"; }
 
 render_http() {
     cat <<EOF
@@ -193,7 +193,7 @@ cleanup() {
 verify_cert() {
     openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null ||
         die "Certificate has expired or is invalid."
-    openssl x509 -in "$TLS_CERT" -noout -checkhost "$FQDN" | grep -q 'does match certificate' ||
+    LC_ALL=C openssl x509 -in "$TLS_CERT" -noout -checkhost "$FQDN" | grep -q 'does match certificate' ||
         die "Certificate does not match $FQDN."
     local cert_pub key_pub
     cert_pub=$(openssl x509 -in "$TLS_CERT" -pubkey -noout | openssl pkey -pubin -outform DER | sha256sum)
@@ -268,6 +268,9 @@ main() {
     # shellcheck disable=SC1091
     source /etc/os-release
     [[ ${ID:-} == ubuntu && ${VERSION_ID:-} == 26.04 ]] || die "This installer targets Ubuntu 26.04 LTS only."
+    # Do not let simultaneous fresh installers race over the same files or database.
+    exec 9>/run/ucncloud-vmid-install.lock
+    flock -n 9 || die "Another VMID installer is running."
     [[ ! -e $APP_DIR && ! -L $APP_DIR && ! -e $SITE && ! -L $SITE && ! -e $LINK && ! -L $LINK ]] ||
         die "An installation path or Nginx site already exists; fresh install only."
     trap cleanup EXIT
@@ -379,7 +382,7 @@ main() {
     if [[ -n $PVE_CA ]]; then install -m 0644 "$PVE_CA" "$APP_DIR/certs/pve-root-ca.pem"; fi
     DJANGO_KEY=$(openssl rand -hex 32)
     DB_PASSWORD=$(openssl rand -hex 32)
-    write_env > "$APP_DIR/.env"
+    (set -o noclobber; write_env > "$APP_DIR/.env")
     chmod 0600 "$APP_DIR/.env"
     unset DJANGO_KEY DB_PASSWORD OIDC_CLIENT_SECRET PVE_TOKEN_SECRET
 
