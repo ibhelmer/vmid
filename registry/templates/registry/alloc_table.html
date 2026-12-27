@@ -1,0 +1,18 @@
+<div class="table-wrap">
+<table>
+<thead><tr><th>VMID</th><th>VM-navn</th><th>Hold / gruppe</th><th>Tildelt til</th><th>Status</th></tr></thead>
+<tbody>
+{% for item in rows %}
+<tr>
+  <td><a class="vmid" href="{% url 'allocation-detail' item.vmid %}">{{ item.vmid }}</a></td>
+  <td>{{ item.vm_name }}<small class="cell-sub">{{ item.get_kind_display }}</small></td>
+  <td><a href="{% url 'group-detail' item.group_id %}">{{ item.group.classroom.name }}<small class="cell-sub">Gruppe {{ item.group.code }}</small></a></td>
+  <td>{{ item.owner }}</td>
+  <td>{% include "registry/status.html" %}</td>
+</tr>
+{% empty %}
+<tr><td colspan="5"><div class="empty">Ingen tildelinger fundet.</div></td></tr>
+{% endfor %}
+</tbody>
+</table>
+</div>

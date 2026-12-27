@@ -1,0 +1,35 @@
+{% extends "registry/base.html" %}
+{% block title %}{{ room.name }}{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'dashboard' %}">← Klasser og grupper</a>
+<header class="page-header">
+  <div><div class="eyebrow">{{ room.category }} / {{ room.year }} / Klasse {{ room.class_no }}</div><h1>{{ room.name }}</h1><p class="subtle">Klasseansvarlig: {{ room.owner.name }}</p></div>
+  <div class="actions">{% if room.archived %}<span class="status status-retired">Arkiveret</span>{% else %}<span class="status status-confirmed">Aktiv</span>{% endif %}
+    {% if owner_controls %}<form method="post" action="{% if room.archived %}{% url 'class-status' room.pk 'restore' %}{% else %}{% url 'class-status' room.pk 'archive' %}{% endif %}">{% csrf_token %}<button class="button secondary" type="submit">{% if room.archived %}Genåbn klasse{% else %}Arkivér klasse{% endif %}</button></form>{% endif %}
+  </div>
+</header>
+{% if room.archived %}<div class="notice warning">Klassen er arkiveret. Eksisterende tildelinger bevares, men der kan ikke oprettes nye.</div>{% endif %}
+<div class="split">
+<section class="panel">
+  <div class="panel-head"><h2>Projektgrupper</h2><span class="subtle">{{ groups|length }} grupper</span></div>
+  <div class="table-wrap"><table><thead><tr><th>Gruppe</th><th>Navn</th><th>VMID'er</th><th>Reserveret</th><th>Status</th></tr></thead>
+    <tbody>{% for g in groups %}
+      <tr><td class="mono">{{ g.code }}</td><td><a class="strong-link" href="{% url 'group-detail' g.pk %}">{{ g.name }}</a></td><td>{{ g.vm_count }}</td><td>{{ g.reserved_count }}</td><td>{% if g.archived %}<span class="status status-retired">Arkiveret</span>{% else %}<span class="status status-confirmed">Aktiv</span>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="5"><div class="empty">Ingen grupper.</div></td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+<div class="vstack">
+  {% if not room.archived and room.class_no != 0 %}
+  <section class="panel compact"><h2>Tilføj gruppe</h2>
+    <form method="post" action="{% url 'group-new' room.pk %}">{% csrf_token %}{% include "registry/fields.html" with form=group_form %}<button type="submit" class="button primary wide">Opret gruppe</button></form>
+  </section>
+  {% endif %}
+  {% if owner_controls and not room.archived %}<section class="panel compact"><h2>Holdbetegnelse</h2><form method="post" action="{% url 'class-rename' room.pk %}">{% csrf_token %}{% include "registry/fields.html" with form=rename_form %}<button type="submit" class="button secondary wide">Gem navn</button></form></section>{% endif %}
+  <section class="panel compact"><h2>Adgang</h2><p class="hint">Klasseansvarlig</p><p>{{ room.owner }}</p>
+    <p class="hint">Medundervisere</p>
+    <ul class="people">{% for teacher in room.teachers.all %}<li><span>{{ teacher }}</span>{% if owner_controls %}<form method="post" action="{% url 'share-remove' room.pk teacher.pk %}">{% csrf_token %}<button class="text-button" type="submit">Fjern</button></form>{% endif %}</li>{% empty %}<li class="subtle">Ingen medundervisere.</li>{% endfor %}</ul>
+    {% if owner_controls and share_form %}<form method="post" action="{% url 'share-add' room.pk %}" class="section-form">{% csrf_token %}{% include "registry/fields.html" with form=share_form %}<button class="button secondary wide" type="submit">Giv adgang</button><p class="hint">Kun brugere, der tidligere har logget ind, kan vælges.</p></form>{% endif %}
+    {% if request.actor.is_admin and transfer_form %}<form method="post" action="{% url 'transfer' room.pk %}" class="section-form">{% csrf_token %}{% include "registry/fields.html" with form=transfer_form %}<button class="button secondary wide" type="submit">Overfør klasseansvar</button></form>{% endif %}
+  </section>
+</div></div>
+{% endblock %}

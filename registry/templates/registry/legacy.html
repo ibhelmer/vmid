@@ -1,0 +1,10 @@
+{% extends "registry/base.html" %}
+{% block title %}Tidligere VMID'er{% endblock %}
+{% block content %}
+<header class="page-header"><div><h1>Tidligere VMID'er</h1><p class="subtle">Importerede historiske ID'er er spærret for ny tildeling.</p></div></header>
+<section class="panel">
+  <div class="panel-head"><h2>Historiske reservationer</h2><form method="get" class="search"><label class="sr-only" for="legacy-q">Søg</label><input id="legacy-q" name="q" value="{{ q }}" placeholder="VMID eller tidligere modtager"><button class="button secondary" type="submit">Søg</button></form></div>
+  <div class="table-wrap"><table><thead><tr><th>VMID</th><th>Tidligere modtager</th><th>Oplysninger</th><th>Importeret</th></tr></thead><tbody>
+  {% for item in page %}<tr><td class="mono">{{ item.vmid }}</td><td>{{ item.owner }}</td><td>{{ item.note }}</td><td>{{ item.imported_at|date:"d-m-Y H:i" }}</td></tr>{% empty %}<tr><td colspan="4"><div class="empty">Ingen tidligere VMID'er importeret.</div></td></tr>{% endfor %}
+  </tbody></table></div>{% include "registry/pagination.html" %}</section>
+{% endblock %}

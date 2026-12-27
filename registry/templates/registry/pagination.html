@@ -1,0 +1,7 @@
+{% if page.has_other_pages %}
+<div class="pagination">
+  {% if page.has_previous %}<a class="button secondary small" href="?page={{ page.previous_page_number }}&amp;q={{ q|default:''|urlencode }}&amp;status={{ status|default:''|urlencode }}">Forrige</a>{% endif %}
+  <span>Side {{ page.number }} af {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="button secondary small" href="?page={{ page.next_page_number }}&amp;q={{ q|default:''|urlencode }}&amp;status={{ status|default:''|urlencode }}">Næste</a>{% endif %}
+</div>
+{% endif %}

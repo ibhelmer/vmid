@@ -1,0 +1,29 @@
+{% extends "registry/base.html" %}
+{% block title %}Klasser{% endblock %}
+{% block content %}
+<header class="page-header">
+  <div><h1>{% if request.actor.is_admin %}Alle klasser{% else %}Mine klasser{% endif %}</h1><p class="subtle">Administrér hold, grupper og VMID-reservationer.</p></div>
+  <a class="button primary" href="{% url 'class-new' %}">+ Opret klasse</a>
+</header>
+<div class="stats">
+  <div class="stat"><span>Aktive klasser</span><strong>{{ stats.classes }}</strong></div>
+  <div class="stat"><span>Aktive grupper</span><strong>{{ stats.groups }}</strong></div>
+  <div class="stat"><span>Reserverede VMID'er</span><strong>{{ stats.reserved }}</strong></div>
+  <div class="stat"><span>Bekræftede VM/CT'er</span><strong>{{ stats.confirmed }}</strong></div>
+</div>
+<section class="panel">
+  <div class="panel-head"><h2>Klasseoversigt</h2><form method="get" class="search"><label class="sr-only" for="class-search">Søg efter klasse</label><input id="class-search" name="q" value="{{ q }}" placeholder="Søg efter hold"><button type="submit" class="button secondary">Søg</button></form></div>
+  <div class="table-wrap">
+    <table><thead><tr><th>Hold</th><th>Område</th><th>År / klasse</th><th>Grupper</th><th>Tildelinger</th><th>Status</th><th>Ansvarlig</th></tr></thead>
+      <tbody>{% for room in page %}
+      <tr><td><a class="strong-link" href="{% url 'class-detail' room.pk %}">{{ room.name }}</a></td><td>{{ room.category }}</td><td>{{ room.year }} / {{ room.class_no }}</td><td>{{ room.group_count }}</td><td>{{ room.vm_count }}</td><td>{% if room.archived %}<span class="status status-retired">Arkiveret</span>{% else %}<span class="status status-confirmed">Aktiv</span>{% endif %}</td><td>{{ room.owner.name }}</td></tr>
+      {% empty %}<tr><td colspan="7"><div class="empty">Ingen klasser. Opret et nyt undervisningshold for at komme i gang.</div></td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% include "registry/pagination.html" %}
+</section>
+<section class="panel">
+  <div class="panel-head"><h2>Seneste tildelinger</h2><a href="{% url 'allocations' %}">Se alle →</a></div>
+  {% include "registry/alloc_table.html" with rows=recent %}
+</section>
+{% endblock %}

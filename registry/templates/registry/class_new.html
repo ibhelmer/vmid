@@ -1,0 +1,12 @@
+{% extends "registry/base.html" %}
+{% block title %}Opret klasse{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'dashboard' %}">← Klasser og grupper</a>
+<header class="page-header"><div><h1>Opret klasse</h1><p class="subtle">Klassenummeret registreres for det valgte oprettelsesår og område.</p></div></header>
+<section class="panel narrow">
+  <form method="post">{% csrf_token %}{% include "registry/fields.html" %}
+    <div class="hint">Gruppe 00 oprettes automatisk til fælles VM'er, og gruppe 99 til undervisergruppen på almindelige klasser.</div>
+    <div class="actions"><button type="submit" class="button primary">Opret klasse</button><a class="button secondary" href="{% url 'dashboard' %}">Annuller</a></div>
+  </form>
+</section>
+{% endblock %}

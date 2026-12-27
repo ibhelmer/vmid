@@ -1,0 +1,26 @@
+{% extends "registry/base.html" %}
+{% block title %}Gruppen {{ group.code }}{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'class-detail' room.pk %}">← {{ room.name }}</a>
+<header class="page-header">
+  <div><div class="eyebrow">{{ room.category }} / {{ room.year }} / Klasse {{ room.class_no }} / Gruppe {{ group.code }}</div><h1>{{ group.name }}</h1><p class="subtle">VMID-præfiks: <strong class="mono">{{ group.prefix }}</strong><span class="mono subtle">NN</span></p></div>
+  <form method="post" action="{% if group.archived %}{% url 'group-status' group.pk 'restore' %}{% else %}{% url 'group-status' group.pk 'archive' %}{% endif %}">{% csrf_token %}<button class="button secondary" type="submit">{% if group.archived %}Genåbn gruppe{% else %}Arkivér gruppe{% endif %}</button></form>
+</header>
+{% if room.archived or group.archived %}<div class="notice warning">Klassen eller gruppen er arkiveret. Nye reservationer er ikke mulige.</div>{% endif %}
+<div class="split">
+  <section class="panel"><div class="panel-head"><h2>Tildelinger</h2><span class="subtle">{{ page.paginator.count }} af 99 løbenumre registreret</span></div>
+    <div class="table-wrap"><table><thead><tr><th>VMID</th><th>VM-navn</th><th>Tildelt til</th><th>Status</th></tr></thead>
+      <tbody>{% for item in page %}<tr><td><a href="{% url 'allocation-detail' item.vmid %}" class="vmid">{{ item.vmid }}</a></td><td>{{ item.vm_name }}<small class="cell-sub">{{ item.get_kind_display }}</small></td><td>{{ item.owner }}</td><td>{% include "registry/status.html" %}</td></tr>{% empty %}<tr><td colspan="4"><div class="empty">Ingen VMID'er reserveret endnu.</div></td></tr>{% endfor %}</tbody>
+    </table></div>{% include "registry/pagination.html" %}
+  </section>
+  <div class="vstack">
+    {% if not room.archived and not group.archived %}
+    <section class="panel compact"><h2>Reservér VMID</h2><p class="hint">Næste ledige løbenummer findes via Proxmox og registeret.</p>
+      <form method="post" action="{% url 'reserve' group.pk %}">{% csrf_token %}{% include "registry/fields.html" with form=reserve_form %}<button type="submit" class="button primary wide">Find og reservér VMID</button></form>
+      <p class="hint">Reservationen opretter ikke en VM/CT i Proxmox.</p>
+    </section>
+    <section class="panel compact"><h2>Gruppenavn</h2><form method="post" action="{% url 'group-rename' group.pk %}">{% csrf_token %}{% include "registry/fields.html" with form=rename_form %}<button type="submit" class="button secondary wide">Gem navn</button></form></section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

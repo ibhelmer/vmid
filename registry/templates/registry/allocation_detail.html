@@ -1,0 +1,35 @@
+{% extends "registry/base.html" %}
+{% block title %}VMID {{ item.vmid }}{% endblock %}
+{% block content %}
+<a class="back" href="{% url 'group-detail' item.group_id %}">← {{ item.group.classroom.name }} / Gruppe {{ item.group.code }}</a>
+<header class="page-header"><div><div class="eyebrow">VMID-tildeling</div><h1 class="vmid-hero">{{ item.vmid }}</h1><p class="subtle">{{ item.vm_name }} · {{ item.get_kind_display }}</p></div>{% include "registry/status.html" %}</header>
+<div class="vmid-breakdown">
+  <div><strong>{{ item.year|stringformat:"s"|slice:"2:" }}</strong><span>År ({{ item.year }})</span></div>
+  <div><strong>{{ item.education|stringformat:"02d" }}</strong><span>{{ item.group.classroom.category }}</span></div>
+  <div><strong>{{ item.class_no }}</strong><span>Klasse</span></div>
+  <div><strong>{{ item.group_no|stringformat:"02d" }}</strong><span>Gruppe</span></div>
+  <div><strong>{{ item.serial|stringformat:"02d" }}</strong><span>Løbenummer</span></div>
+</div>
+<div class="split">
+  <div class="vstack">
+    <section class="panel compact"><h2>Tildelingsoplysninger</h2>
+      <dl class="details"><dt>Tildelt til</dt><dd>{{ item.owner }}</dd><dt>Hold</dt><dd>{{ item.group.classroom.name }}</dd><dt>Gruppe</dt><dd>{{ item.group.name }}</dd><dt>VM-navn</dt><dd>{{ item.vm_name }}</dd><dt>Formål</dt><dd>{{ item.purpose|default:"Ikke angivet" }}</dd><dt>Tildelt af</dt><dd>{{ item.assigned_by.name }}</dd><dt>Tildelt</dt><dd>{{ item.assigned_at|date:"d-m-Y H:i" }}</dd>{% if item.confirmed_at %}<dt>Bekræftet</dt><dd>{{ item.confirmed_at|date:"d-m-Y H:i" }}</dd>{% endif %}{% if item.retired_at %}<dt>Afsluttet</dt><dd>{{ item.retired_at|date:"d-m-Y H:i" }}</dd><dt>Begrundelse</dt><dd>{{ item.retire_reason }}</dd>{% endif %}</dl>
+    </section>
+    <section class="panel"><div class="panel-head"><h2>Historik</h2></div><div class="table-wrap"><table><thead><tr><th>Hændelse</th><th>Bruger</th><th>Tidspunkt</th><th>Detaljer</th></tr></thead><tbody>{% for event in events %}<tr><td>{% if event.action == "reserved" %}Reserveret{% elif event.action == "confirmed" %}Bekræftet{% elif event.action == "updated" %}Opdateret{% elif event.action == "retired" %}Afsluttet{% else %}{{ event.action }}{% endif %}</td><td>{{ event.actor.name }}</td><td>{{ event.created_at|date:"d-m-Y H:i" }}</td><td>{{ event.detail }}</td></tr>{% empty %}<tr><td colspan="4">Ingen historik.</td></tr>{% endfor %}</tbody></table></div></section>
+  </div>
+  <div class="vstack">
+    {% if item.status == "reserved" %}
+    <section class="panel compact"><h2>Opret i Proxmox</h2><p class="hint">Kontrollér nummeret igen umiddelbart før oprettelse. Opret VM/CT manuelt med præcis dette ID, navn og type.</p>
+      <form method="post" action="{% url 'allocation-check' item.vmid %}">{% csrf_token %}<button class="button secondary wide" type="submit">Kontrollér i Proxmox</button></form>
+      <form class="section-form" method="post" action="{% url 'allocation-confirm' item.vmid %}">{% csrf_token %}<button class="button primary wide" type="submit">Bekræft oprettelse</button></form>
+    </section>
+    {% endif %}
+    {% if item.status != "retired" %}
+    <section class="panel compact"><h2>Redigér tildeling</h2><form method="post" action="{% url 'allocation-edit' item.vmid %}">{% csrf_token %}{% include "registry/fields.html" with form=edit_form %}<button class="button secondary wide" type="submit">Gem oplysninger</button></form></section>
+    <section class="panel compact"><h2>Afslut tildeling</h2><p class="hint">ID'et gemmes permanent og genbruges ikke. Handlingen sletter ikke ressourcen i Proxmox.</p>
+      <form method="post" action="{% url 'allocation-retire' item.vmid %}">{% csrf_token %}{% include "registry/fields.html" with form=retire_form %}<button class="button danger wide" type="submit">Afslut tildeling</button></form>
+    </section>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

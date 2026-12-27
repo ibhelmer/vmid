@@ -1,0 +1,12 @@
+{% extends "registry/base.html" %}
+{% block title %}Log ind{% endblock %}
+{% block public_content %}
+<div class="login-card">
+  <div class="brand brand-dark"><span class="brand-mark">UC</span><span>UCNCloud<small>VMID-register</small></span></div>
+  <h1>Log ind</h1>
+  <p class="subtle">Administrér dine undervisningshold, projektgrupper og virtuelle maskiners VMID.</p>
+  {% if login_error %}<div class="notice error" role="alert">{{ login_error }}</div>{% endif %}
+  <form method="post" action="{% url 'begin-login' %}">{% csrf_token %}<button class="button primary wide" type="submit">Log ind med UCN-konto <span aria-hidden="true">→</span></button></form>
+  <p class="hint">Adgang kræver en godkendt underviser- eller administratorrolle hos loginudbyderen.</p>
+</div>
+{% endblock %}

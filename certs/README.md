@@ -1,0 +1,1 @@
+Placér en betroet, verificeret kopi af Proxmox-clusterets offentlige CA-certifikat i denne mappe som pve-root-ca.pem. Placér aldrig private nøgler her. Ved offentligt betroet HTTPS-certifikat kan PVE_CA_FILE stå tom.

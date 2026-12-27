@@ -1,0 +1,10 @@
+{% extends "registry/base.html" %}
+{% block title %}VMID-tildelinger{% endblock %}
+{% block content %}
+<header class="page-header"><div><h1>VMID-tildelinger</h1><p class="subtle">Søg og filtrér tildelinger i dine tilgængelige klasser.</p></div><a class="button primary" href="{% url 'dashboard' %}">Vælg klasse</a></header>
+<section class="panel">
+  <form method="get" class="filter-panel"><div class="field"><label for="q">Søg</label><input id="q" name="q" value="{{ q }}" placeholder="VMID, hold, VM-navn eller modtager"></div><div class="field"><label for="status">Status</label><select id="status" name="status"><option value="">Alle statusser</option>{% for value,label in statuses %}<option value="{{ value }}" {% if value == status %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div><button class="button primary" type="submit">Anvend</button></form>
+  {% include "registry/alloc_table.html" with rows=page %}
+  {% include "registry/pagination.html" %}
+</section>
+{% endblock %}

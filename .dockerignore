@@ -1,0 +1,17 @@
+.env
+.git
+.gitignore
+**/__pycache__
+**/*.pyc
+.test-db.sqlite3
+staticfiles
+certs/*.pem
+*.sqlite3
+*.dump
+
+.env.*
+!.env.example
+migration/
+backups/
+**/*.sqlite3
+**/*.dump
