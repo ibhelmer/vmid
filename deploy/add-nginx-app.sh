@@ -122,24 +122,6 @@ app_cleanup() {
         printf 'The backend, existing certificates and application data were not deleted.\n' >&2
     fi
 }
-setup_renewal() {
-    local expected='#!/bin/sh
-nginx -t && systemctl reload nginx'
-    # Reuse the installer hook if it exists and is the known reload hook.
-    local old_hook=/etc/letsencrypt/renewal-hooks/deploy/ucncloud-vmid-nginx.sh
-    local shared_hook=/etc/letsencrypt/renewal-hooks/deploy/ucncloud-apps-nginx.sh
-    if [[ -f $old_hook && ! -L $old_hook && -x $old_hook && $(cat "$old_hook") == "$expected" ]]; then
-        :
-    elif [[ -e $shared_hook || -L $shared_hook ]]; then
-        [[ -f $shared_hook && ! -L $shared_hook && -x $shared_hook && $(cat "$shared_hook") == "$expected" ]] ||
-            die "An unrecognised shared renewal hook exists; review it manually."
-    else
-        install -d -m 0755 "$(dirname "$shared_hook")"
-        (set -o noclobber; printf '%s\n' "$expected" > "$shared_hook")
-        chmod 0755 "$shared_hook"
-    fi
-    systemctl enable --now certbot.timer
-}
 add_app_main() {
     if [[ ${1:-} == --help || ${1:-} == -h ]]; then usage_app; return; fi
     (( $# == 0 )) || die "Unknown argument; use --help."

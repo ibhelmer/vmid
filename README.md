@@ -4,9 +4,9 @@ Version 1.0.0 · Python/Django · PostgreSQL · OpenID Connect
 
 **Project summary (English):** A self-service VMID registry for Proxmox VE with structured nine-digit IDs, teacher-managed classes and groups, PostgreSQL, OpenID Connect, API availability checks, and Docker Compose deployment.
 
-**Installation:** [Interaktiv Ubuntu 26.04 LTS-installation](#automatisk-installation-på-ubuntu-2604-lts) · [install.sh](install.sh) · [Fælles Nginx for flere apps](#fælles-nginx-reverse-proxy-til-flere-apps).
+**Installation:** [Selvhostet Keycloak](#selvhostet-keycloak-anbefalet-uden-entra-id) · [install-keycloak.sh](install-keycloak.sh) · [Interaktiv Ubuntu 26.04 LTS-installation](#automatisk-installation-på-ubuntu-2604-lts) · [install.sh](install.sh) · [Fælles Nginx for flere apps](#fælles-nginx-reverse-proxy-til-flere-apps).
 
-**Dokumentation:** [Teknisk dokumentation og installationsvejledning v1.1.0 (Word)](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.1.0.docx).
+**Dokumentation:** [Teknisk dokumentation og installationsvejledning v1.2.0 (Word)](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.2.0.docx).
 
 **Forfatter:** Ib Helmer Nielsen. Kildekoden er omfattet af repositoryets eksisterende Apache 2.0-licens.
 
@@ -14,7 +14,7 @@ Projektet er udviklet til Ib Helmer Nielsens UCNCloud-miljø. Applikationen er e
 
 ## Funktioner
 
-- Single sign-on via en konfigurerbar OpenID Connect-udbyder (OIDC).
+- Single sign-on via selvhostet Keycloak eller anden konfigurerbar OpenID Connect-udbyder (OIDC); automatisk lokal Keycloak-provisionering.
 - Underviser: opret, navngiv og arkivér egne klasser, administrér grupper, del egne klasser med medundervisere, tildel VMID'er og redigér modtager/formål.
 - Medunderviser: administrér grupper og tildelinger i delte klasser; klasseansvarlig/admin styrer deling, holdnavn og klassearkivering.
 - Administrator: adgang til alle klasser, alle kategorier, reserverede grupper, tidligere importerede VMID'er og overførsel af klasseansvar.
@@ -69,6 +69,105 @@ Underviserens browser ── HTTPS ── Nginx/reverse proxy
 
 Django 5.2, Authlib, Psycopg 3 og PostgreSQL 17 i Docker Compose. CSS og HTML leveres lokalt; ingen browser-CDN eller eksterne scripts. Der er ikke noget lokalt password-login. Produktionsindstillingerne kræver HTTPS, server-side sessions, CSRF, sikre cookie-flags og TLS-certifikatvalidering.
 
+## Selvhostet Keycloak (anbefalet uden Entra ID)
+
+`install-keycloak.sh` installerer Keycloak 26.8.4 i produktionsmodus med PostgreSQL 17 i et separat Docker Compose-projekt på Ubuntu Server 26.04 LTS. VMID og Keycloak anvender den samme host-Nginx med særskilte HTTPS-sites. Der kræves ikke en konto i UCN's Entra ID.
+
+### Før installation
+
+- Brug to forskellige DNS-navne til samme server, fx `sso.example.dk` og `vmid.example.dk`. DNS, IP, gateway og tids­synkronisering skal fungere på værten; navnene skal også kunne nås fra klienter og VMID-webcontaineren. Ved intern NAT kan split-DNS være nødvendigt.
+- Startforslag til begge apps på samme VM: 4 vCPU, 8 GB RAM og 80 GB disk (ikke målt minimum). Dimensionér efter brug og øvrige apps.
+- Tillad nødvendig adgang til Ubuntu-pakker, GitHub, Quay og Docker Hub; HTTPS TCP 443 fra tilladte klientnet. TCP 80 er nødvendig ved HTTP-01 med Let's Encrypt. Ingen automatisk ændring af DNS/firewall.
+- Hav et betroet PEM-fullchain-certifikat og ukrypteret privat nøgle (evt. offentlig CA-fil) klar til hvert navn, eller vælg Let's Encrypt.
+- Vælg et betroet IPv4-managementnet til Keycloaks administrationskonsol/API og master-realm. Standard er loopback (`127.0.0.1/32`), dvs. ingen fjernadgang til administration. Eksempelvis kan `192.168.241.0/24` anvendes, **hvis** det er det faktiske betroede managementnet, som Nginx ser. Brug ikke et helt studenternet. Ved NAT/VPN skal CIDR afspejle den faktiske klientkilde. Keycloak-installeren er beregnet til særskilt vært-Nginx uden en ekstra proxy foran.
+
+### Installér Keycloak og derefter VMID
+
+Kør fra en gennemgået GitHub-klon med alle støttefiler på serveren:
+
+```bash
+sudo apt update && sudo apt install -y git python3
+git clone https://github.com/ibhelmer/vmid.git
+cd vmid
+less install-keycloak.sh
+# Gennemgå også install.sh, deploy/add-nginx-app.sh og deploy/keycloak/.
+sudo bash install-keycloak.sh
+sudo bash install.sh
+```
+
+Keycloak-installeren spørger efter SSO-FQDN, lokal port (standard 8080), VMID-FQDN, realm (standard `ucncloud`), management-CIDR, navn/e-mail på Keycloak- og VMID-administrator og certifikatmetode. Den genererer separate tilfældige passwords og anvender en midlertidig bootstrap-servicekonto til automatisk provisionering:
+
+| Objekt | Standard / konfiguration |
+|---|---|
+| Realm | `ucncloud`, ingen selvregistrering, brute-force-beskyttelse |
+| OIDC-client | `ucncloud-vmid`, confidential web client |
+| Issuer | `https://sso.example.dk/realms/ucncloud` |
+| Redirect URI | `https://vmid.example.dk/auth/callback/` (eksakt, ingen wildcard) |
+| Flow | Authorization Code + PKCE S256; ingen implicit, direct grants eller service account |
+| Claim | `groups` i signeret ID-token; gruppenavne uden fuld sti |
+| Undervisergruppe | `ucncloud-teachers` |
+| VMID-administratorgruppe | `ucncloud-admins` |
+| Keycloak-administrator | `kc-admin` (master-realm; separat fra applikationsbrugere) |
+| Første VMID-administrator | `vmid-admin` (applikationsrealm; midlertidigt password) |
+
+Den permanente Keycloak-administrator verificeres, og bootstrap-klienten fjernes inden den normale produktionsstart. Lokal HTTP-backend er kun bundet til `127.0.0.1:8080`; PostgreSQL og port 9000 publiceres ikke. Den nye Nginx-site begrænser administrationsendpoints til det valgte managementnet/loopback, overskriver proxyheaders og bevarer eksisterende sites. Realm-login for VMID kan fortsat nås over HTTPS. Keycloak har egne persistente data under Compose-projektet `ucncloud-keycloak`.
+
+Ved VMID-installation skal det samme VMID-FQDN angives. Vælg **3 – lokal Keycloak** ved OIDC-spørgsmålet. Installeren indlæser den verificerede root-beskyttede profil `/opt/ucncloud-keycloak/vmid-oidc.json`: issuer, client-ID, client-secret, scopes og gruppeclaim. En eventuel privat Keycloak-CA overføres automatisk som del af en samlet system-/OIDC-CA-bundle. Ingen manuelle OIDC-secrets skal kopieres. VMID-installeren kontrollerer discovery og issuer fra webcontaineren. Browseren skal også stole på den anvendte CA. De øvrige netværks-, Proxmox- og TLS-spørgsmål besvares fortsat.
+
+**Eksisterende installation:** Begge installere er til førstegangsinstallation. En eksisterende VMID-deployment overskrives ikke. Skal en tidligere OIDC-udbyder udskiftes, planlægges migration af eksisterende identiteter, da registeret identificerer brugere med issuer + subject. Tag backup og test klasseejerskab før ændringen.
+
+### Brugere og drift
+
+Vis kun startadgangskoder i en beskyttet root-session:
+
+```bash
+sudo cat /opt/ucncloud-keycloak/onboarding.json
+```
+
+Åbn `https://sso.example.dk/admin/` fra managementnettet med den permanente Keycloak-administrator. Vælg applikationsrealmet, og opret undervisere under Users. Sæt et midlertidigt password under Credentials og tildel brugeren `ucncloud-teachers` under Groups. Til VMID-administratorer bruges `ucncloud-admins`. Den automatisk oprettede VMID-administrator skal skifte password ved første login. Undgå duplikerede gruppenavne i undergrupper. Brug ikke Keycloaks master-admin som almindelig VMID-bruger. Konfigurér MFA (fx Configure OTP som required action), SMTP og recovery efter lokal politik. Konto uden en anerkendt gruppe skal afvises af VMID.
+
+Flyt onboarding-oplysningerne sikkert til en godkendt password manager; fjern eller arkivér onboarding-filen sikkert efter adgangskontrol. Gem ikke `.env`, `bootstrap.env`, `provision-input.json`, `onboarding.json`, `vmid-oidc.json`, private nøgler, tokens eller databasebackups i Git eller almindelige logs.
+
+```bash
+sudo -i
+cd /opt/ucncloud-keycloak
+docker compose -p ucncloud-keycloak ps
+docker compose -p ucncloud-keycloak logs --tail=100 keycloak
+ISSUER=https://sso.example.dk/realms/ucncloud
+curl -fsS "$ISSUER/.well-known/openid-configuration" |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["issuer"])'
+```
+
+Den returnerede issuer skal matche den faktiske HTTPS-URL inklusive realm. Ved privat CA benyttes `curl --cacert <CA-fil>`, aldrig `-k`. Test klientlogin med admin, underviser og en konto uden rolle, og test adgangsbegrænsningen til Keycloak-admin fra de relevante net. DNS-/health-/discovery-checks er ikke bevis for vellykket browserlogin.
+
+Tag backup af begge PostgreSQL-databaser hver for sig, inkl. de root-beskyttede runtime-konfigurationer og relevante certifikater; krypter og test restore uden for produktion. Eksempel (root-shell fra `/opt/ucncloud-keycloak`):
+
+```bash
+umask 077
+docker compose -p ucncloud-keycloak exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "keycloak-backup-$(date +%F-%H%M%S).dump"
+```
+
+### Afbrudt installation og tests
+
+Ved fejl beholdes data, konfiguration og den eventuelle midlertidige bootstrap-konfiguration til kontrolleret færdiggørelse; kun det nye Nginx-site deaktiveres om nødvendigt. Slet ikke databasevolumen, og genkør ikke fresh-install-scriptet. Undersøg den konkrete fejl og Compose-logs. Bevar `.env`, `provision-input.json`, `bootstrap.env` og onboarding/profile (hvis oprettet); ved uafsluttet provisionering skal administrator færdiggøre og verificere realm, bruger, client, mapper og permanent administration. Følg [Keycloak bootstrap/recovery](https://www.keycloak.org/server/bootstrap-admin-recovery). Fjern bootstrap-adgangen efter verifikation af permanent administrator. En eventuel `ready`-marker må først etableres manuelt, hvis provisioneringen er afsluttet og bootstrap-adgangen er fjernet, både onboarding og profil er verificeret, HTTPS-site er aktivt og issuer matcher discovery med valid TLS fra klient og VMID-netværk:
+
+```bash
+sudo install -m 0600 /dev/null /opt/ucncloud-keycloak/ready
+```
+
+Opret aldrig markeren som genvej ved ufuldstændig installation. Hvis oplysningerne ikke kan verificeres, gennemfør manuel recovery før VMID-installation. Se [Word-dokumentationen, afsnit 8](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.2.0.docx).
+
+```bash
+bash tests/test-installer.sh
+bash tests/test-nginx-app.sh
+bash tests/test-keycloak-installer.sh
+python3 tests/test-keycloak-provision.py
+```
+
+128 shell-checks (57 VMID, 36 proxy, 35 Keycloak) og 6 Python-enhedstests af simuleret Keycloak Admin REST API er bestået. Bash-syntaks er kontrolleret. Der er ikke udført en fuld live-installation med Ubuntu 26.04 LTS, Docker, Nginx, Keycloak eller UCN-systemerne. Prøvekør på en separat VM før produktion.
+
+Officielle referencer: [Keycloak container](https://www.keycloak.org/server/containers), [reverse proxy](https://www.keycloak.org/server/reverseproxy) og [Admin REST API](https://www.keycloak.org/docs-api/latest/rest-api/index.html).
+
 ## Automatisk installation på Ubuntu 26.04 LTS
 
 Det interaktive installationsscript [`install.sh`](install.sh) installerer hele webtjenesten på en Ubuntu Server 26.04 LTS-VM uden eksisterende VMID-deployment. En allerede installeret Nginx på samme vært genbruges; øvrige sites bevares. Scriptet benytter Ubuntus Docker-pakker (`docker.io`, `docker-compose-v2`) ved nyinstallation eller en eksisterende kompatibel Docker Engine med Compose v2. Det installerer PostgreSQL 17 og Django/Gunicorn som Docker-containere, Nginx på værten og efter eget valg Certbot. Database-migrationer, generering af statiske filer, serviceopstart og health checks håndteres automatisk. Installationsmappen er `/opt/ucncloud-vmid`; Compose-projektet hedder `ucncloud-vmid`.
@@ -78,7 +177,7 @@ Det interaktive installationsscript [`install.sh`](install.sh) installerer hele 
 - Opret en Ubuntu Server 26.04 LTS-app-vært, fx 2 vCPU, 4 GB RAM og 50 GB disk til VMID alene. Dimensionér fælles værten efter alle apps. Operativsystemets IP, gateway og DNS skal være konfigureret på forhånd. Brug et DNS-navn, fx `vmid.example.dk` (udskift med det faktiske navn).
 - Sørg for adgang til Ubuntu-pakker, GitHub, container registry/PyPI, den valgte OIDC-udbyder og Proxmox' HTTPS-API (typisk TCP 8006). Ubuntu-pakkerne i Universe skal være tilgængelige. DNS/clock sync skal fungere.
 - Åbn TCP 443 fra de tilladte klientnet. TCP 80 er nødvendig for Let's Encrypt HTTP-01 og anvendes også til HTTP→HTTPS-redirect. Scriptet ændrer ikke firewall, DNS, statiske IP-adresser eller andre Nginx-sites. Det konfigurerer IPv4-lyttere; en eventuel offentlig AAAA-record kræver separat IPv6-konfiguration.
-- Opret en OIDC confidential web client med authorization code flow, PKCE og den præcise redirect-URI `https://<dns-navn>/auth/callback/`. Gem client-ID og client-secret **værdi**. Vælg rolleclaim og værdier. Ved Microsoft Entra ID anbefales en tenant-specifik v2-issuer og app roles `VMID.Teacher` og `VMID.Admin` i ID-tokenets `roles`-array. Tildel de relevante konti rollerne. Generisk OIDC kan anvende andre konfigurerede værdier; se den manuelle vejledning nedenfor. OIDC-TLS skal være betroet fra webcontainerens standard-CA-bundle.
+- Ved lokal Keycloak (valg 3) er OIDC-client og roller allerede oprettet automatisk som beskrevet ovenfor. Ved anden OIDC (valg 1/2): opret en OIDC confidential web client med authorization code flow, PKCE og den præcise redirect-URI `https://<dns-navn>/auth/callback/`. Gem client-ID og client-secret **værdi**. Vælg rolleclaim og værdier. Ved Microsoft Entra ID anbefales en tenant-specifik v2-issuer og app roles `VMID.Teacher` og `VMID.Admin` i ID-tokenets `roles`-array. Tildel de relevante konti rollerne. Generisk OIDC kan anvende andre konfigurerede værdier; se den manuelle vejledning nedenfor. OIDC-TLS skal være betroet fra webcontainerens CA-bundle. Lokal Keycloak (valg 3) importerer automatisk en eventuel privat CA.
 - Opret den dedikerede **read-only** Proxmox API-token som beskrevet nedenfor under Proxmox API. Sørg for cluster-dækkende læseadgang, inkl. både bruger- og token-ACL ved privilege separation. Hav token-ID og secret klar. Hvis Proxmox har egen cluster-CA, kopiér kun den offentlige `/etc/pve/pve-root-ca.pem` til Ubuntu-serveren.
 - Vælg TLS: **1)** eksisterende institutionscertifikat (PEM full-chain, ukrypteret privat nøgle, evt. offentlig CA-fil til verificering) eller **2)** Let's Encrypt (DNS-navnet skal være offentligt resolverbart og ACME HTTP-01 skal nå TCP 80 på værten). Ved institutionscertifikat sørger driften selv for fornyelse og efterfølgende Nginx-reload. Private nøgler og secrets må ikke lægges i Git.
 
@@ -96,7 +195,7 @@ sudo bash install.sh
 
 Alternativt: klon repoet og kør `sudo bash install.sh` fra den klonede mappe. Scriptet kloner den aktuelle `main`-gren til den faste installationsmappe. Det er et installationsscript, ikke et versionslåst release- eller opdateringsværktøj. Brug `bash install.sh --help` for hjælp.
 
-Scriptet spørger efter det offentlige DNS-navn, lokal webport (standard 8000), OIDC-udbyder/issuer/client-ID/secret/scopes og rolleclaim/-værdier, Proxmox-URL/token-ID/secret og evt. offentlig CA-fil samt TLS-metode og nødvendige certifikatoplysninger. Ved Let's Encrypt spørger det også efter konto-mail og accept af vilkår. Der vises en opsummering før ændringerne foretages. PostgreSQL-bruger og database hedder begge `vmid`; adgangskode og Django SECRET_KEY genereres kryptografisk. Secrets indtastes skjult og ligger i den root-beskyttede `/opt/ucncloud-vmid/.env` (0600), ikke i repositoryet. Docker- og root-administratorer har fortsat privilegeret adgang til runtime-konfigurationen. På grund af Compose dotenv-formatet accepteres ikke enkeltanførselstegn, backslash eller kontroltegn i indtastede værdier.
+Scriptet spørger efter det offentlige DNS-navn, lokal webport (standard 8000), OIDC-udbyder (valg 3 til lokal Keycloak indlæser issuer, client-ID/secret, scopes og rolleclaim automatisk), Proxmox-URL/token-ID/secret og evt. offentlig CA-fil samt TLS-metode og nødvendige certifikatoplysninger. Ved Let's Encrypt spørger det også efter konto-mail og accept af vilkår. Der vises en opsummering før ændringerne foretages. PostgreSQL-bruger og database hedder begge `vmid`; adgangskode og Django SECRET_KEY genereres kryptografisk. Secrets indtastes skjult og ligger i den root-beskyttede `/opt/ucncloud-vmid/.env` (0600), ikke i repositoryet. Docker- og root-administratorer har fortsat privilegeret adgang til runtime-konfigurationen. På grund af Compose dotenv-formatet accepteres ikke enkeltanførselstegn, backslash eller kontroltegn i indtastede værdier.
 
 Scriptet kontrollerer OIDC-discovery og issuer i webcontaineren, læser Proxmox-inventaret og afprøver det præcise VMID-availability-endpoint uden at oprette VM'er. Docker Compose venter på sund database/webtjeneste; derefter testes HTTPS med certifikatvalidering gennem den lokale Nginx. Applikationens HTTP-port bindes kun til loopback, og PostgreSQL har ingen publiceret port. Ved Let's Encrypt aktiveres certifikatfornyelsestimer og Nginx-reload-hook. Docker og Nginx aktiveres til opstart ved reboot.
 
@@ -145,6 +244,7 @@ VMID-installationen anvender host-Nginx med én sitekonfiguration pr. DNS-navn. 
 
 | DNS-navn (eksempel) | HTTPS | Lokal backend |
 |---|---|---|
+| sso.example.dk | APP-IP:443 | 127.0.0.1:8080 |
 | vmid.example.dk | APP-IP:443 | 127.0.0.1:8000 |
 | assess.example.dk | APP-IP:443 | 127.0.0.1:8001 |
 | lab.example.dk | APP-IP:443 | 127.0.0.1:8002 |
@@ -197,7 +297,7 @@ Alle DNS-navne peger på den samme app-værts IP. Konfigurationen anvender IPv4;
 
 **Tests:** `bash tests/test-installer.sh` (57 checks) og `bash tests/test-nginx-app.sh` (36 checks). Bash-syntaks, input, PEM-certifikat, sitegenerering, konfliktvalidering og simulerede backend-/Nginx-statuskontroller er afprøvet. Der er ikke udført fuld live-installation med Nginx, Docker og UCN's faktiske systemer. Gennemfør accepttest på separat VM.
 
-Se den opdaterede [Word-vejledning, afsnit 10](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.1.0.docx), samt [Nginx server names](https://nginx.org/en/docs/http/server_names.html) og [Certbot Webroot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot).
+Se den opdaterede [Word-vejledning, afsnit 10](docs/UCNCloud_VMID_Teknisk_Dokumentation_og_Installationsvejledning_v1.2.0.docx), samt [Nginx server names](https://nginx.org/en/docs/http/server_names.html) og [Certbot Webroot](https://eff-certbot.readthedocs.io/en/stable/using.html#webroot).
 
 ## Manuel installation på UCNCloud
 
@@ -217,7 +317,7 @@ Generér en unik hemmelighed til Django og en separat hemmelighed til PostgreSQL
 
 ### 2. Konfigurér OpenID Connect
 
-Opret en confidential/web client hos en betroet OIDC-udbyder, fx institutionens Entra ID, Keycloak eller Authentik, med:
+Ved brug af automatisk lokal Keycloak anbefales installationsflowet ovenfor. Ved manuel konfiguration: opret en confidential/web client hos en betroet OIDC-udbyder, fx institutionens Entra ID, Keycloak eller Authentik, med:
 
 - Authorization Code Flow + PKCE (S256).
 - Eksakt redirect URI: `https://<VMID-FQDN>/auth/callback/`.

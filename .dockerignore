@@ -15,3 +15,9 @@ migration/
 backups/
 **/*.sqlite3
 **/*.dump
+
+# Local Keycloak credentials and runtime export (never commit or build).
+bootstrap.env
+provision-input.json
+onboarding.json
+vmid-oidc.json

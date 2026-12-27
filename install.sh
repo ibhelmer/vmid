@@ -11,7 +11,6 @@ REPO=https://github.com/ibhelmer/vmid.git
 SITE=/etc/nginx/sites-available/ucncloud-vmid.conf
 LINK=/etc/nginx/sites-enabled/ucncloud-vmid.conf
 WEBROOT=/var/lib/ucncloud-vmid/acme
-HOOK=/etc/letsencrypt/renewal-hooks/deploy/ucncloud-vmid-nginx.sh
 STEP=initialisation
 SITE_ENABLED=0
 SITE_CREATED=0
@@ -26,7 +25,7 @@ Usage: sudo bash install.sh
        bash install.sh --help
 
 Installs Docker Compose, Django, PostgreSQL, a shared host Nginx and optional Certbot.
-Requires a dedicated Ubuntu server, DNS name, OIDC application registration,
+Requires Ubuntu server, DNS name, an OIDC client (or local Keycloak profile),
 Proxmox read-only API token and either a trusted certificate or public ACME.
 No firewall changes. Other Nginx sites are retained; existing VMID deployment is not overwritten.
 Review the script and README before running as root.
@@ -55,7 +54,7 @@ valid_scope() { valid_value "$1" && [[ " $1 " == *" openid "* ]]; }
 valid_email() { [[ $1 =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] && valid_value "$1"; }
 valid_pve_secret() { valid_value "$1" && [[ $1 != *[[:space:]]* ]]; }
 valid_choice_tls() { [[ $1 == 1 || $1 == 2 ]]; }
-valid_choice_provider() { [[ $1 == 1 || $1 == 2 ]]; }
+valid_choice_provider() { [[ $1 == 1 || $1 == 2 || $1 == 3 ]]; }
 
 # Input is never evaluated by a shell. Dotenv single-quoted values are literal
 # in Compose; unsupported single quotes, backslashes and controls are rejected.
@@ -105,6 +104,9 @@ write_env() {
     env_line PVE_TOKEN_ID "$PVE_TOKEN_ID"
     env_line PVE_TOKEN_SECRET "$PVE_TOKEN_SECRET"
     env_line PVE_CA_FILE "$PVE_CA_CONTAINER"
+    if [[ -n ${OIDC_CA_CONTAINER:-} ]]; then
+        env_line REQUESTS_CA_BUNDLE "$OIDC_CA_CONTAINER"
+    fi
 }
 compose() {
     # Ignore ambient DOCKER_HOST/CONTEXT and .env variable overrides.
@@ -112,6 +114,66 @@ compose() {
         --project-directory "$APP_DIR" --env-file "$APP_DIR/.env" "$@"
 }
 local_docker() { env -i PATH="$PATH" HOME=/root docker --host unix:///var/run/docker.sock "$@"; }
+
+# Read the root-owned local Keycloak profile as data (never source it).
+# The exact VMID hostname is checked because Keycloak registered one callback.
+load_keycloak_profile() {
+    local profile=${1:-/opt/ucncloud-keycloak/vmid-oidc.json} data
+    command -v python3 >/dev/null || die "Local Keycloak profile requires Python 3."
+    data=$(python3 - "$profile" "$FQDN" <<'PYPROFILE'
+import json, os, stat, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+try:
+    def private_file(path):
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o077:
+            raise ValueError("profile/recovery marker must be a root-owned private regular file")
+    private_file(p)
+    private_file(p.parent / "ready")
+    parent = p.parent.lstat()
+    if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o077:
+        raise ValueError("profile directory must be root-only")
+    cfg = json.loads(p.read_text(encoding="utf-8"))
+    if cfg["public_base_url"] != "https://" + sys.argv[2]:
+        raise ValueError("VMID DNS name does not match registered redirect URI")
+    keys = ("issuer","client_id","client_secret","scopes","claim","teacher_role","admin_role","oidc_ca_file")
+    values = [cfg[key] for key in keys]
+    for i, value in enumerate(values):
+        if not isinstance(value, str) or (not value and i != 7):
+            raise ValueError("missing profile value")
+        if any(ord(c) < 32 or ord(c) == 127 or c in "'\\" for c in value) or value != value.strip():
+            raise ValueError("unsupported profile value")
+    if values[-1]:
+        ca = p.parent / "certs" / "oidc-ca.pem"
+        if values[-1] != str(ca):
+            raise ValueError("unknown CA path")
+        private_file(ca)
+    # A sentinel avoids losing an empty last value in command substitution.
+    print("\n".join(values + ["END"]))
+except Exception as exc:
+    print("Cannot load local Keycloak profile: " + (str(exc) if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else type(exc).__name__), file=sys.stderr)
+    sys.exit(1)
+PYPROFILE
+    ) || die "Install and verify Keycloak first, and use the exact registered VMID DNS name."
+    local -a v
+    mapfile -t v <<< "$data"
+    [[ ${#v[@]} == 9 && ${v[8]} == END ]] || die "Malformed Keycloak profile."
+    OIDC_ISSUER=${v[0]}
+    OIDC_CLIENT_ID=${v[1]}
+    OIDC_CLIENT_SECRET=${v[2]}
+    OIDC_SCOPES=${v[3]}
+    OIDC_CLAIM=${v[4]}
+    TEACHER_ROLE=${v[5]}
+    ADMIN_ROLE=${v[6]}
+    OIDC_CA=${v[7]}
+    [[ $OIDC_CA == "" || -r $OIDC_CA ]] || die "OIDC private CA is unreadable."
+    valid_https "$OIDC_ISSUER" && valid_value "$OIDC_CLIENT_ID" && valid_value "$OIDC_CLIENT_SECRET" &&
+        valid_scope "$OIDC_SCOPES" && valid_value "$OIDC_CLAIM" &&
+        valid_value "$TEACHER_ROLE" && valid_value "$ADMIN_ROLE" || die "Invalid Keycloak profile values."
+    unset data v
+    printf 'Loaded local Keycloak profile (issuer: %s; client: %s). Secret hidden.\n' "$OIDC_ISSUER" "$OIDC_CLIENT_ID"
+}
 
 render_http() {
     cat <<EOF
@@ -211,6 +273,24 @@ cleanup() {
         fi
     fi
 }
+setup_renewal() {
+    local expected='#!/bin/sh
+nginx -t && systemctl reload nginx'
+    # Reuse the installer hook if it exists and is the known reload hook.
+    local old_hook=/etc/letsencrypt/renewal-hooks/deploy/ucncloud-vmid-nginx.sh
+    local shared_hook=/etc/letsencrypt/renewal-hooks/deploy/ucncloud-apps-nginx.sh
+    if [[ -f $old_hook && ! -L $old_hook && -x $old_hook && $(cat "$old_hook") == "$expected" ]]; then
+        :
+    elif [[ -e $shared_hook || -L $shared_hook ]]; then
+        [[ -f $shared_hook && ! -L $shared_hook && -x $shared_hook && $(cat "$shared_hook") == "$expected" ]] ||
+            die "An unrecognised shared renewal hook exists; review it manually."
+    else
+        install -d -m 0755 "$(dirname "$shared_hook")"
+        (set -o noclobber; printf '%s\n' "$expected" > "$shared_hook")
+        chmod 0755 "$shared_hook"
+    fi
+    systemctl enable --now certbot.timer
+}
 verify_cert() {
     openssl x509 -in "$TLS_CERT" -noout -checkend 0 >/dev/null ||
         die "Certificate has expired or is invalid."
@@ -306,20 +386,29 @@ main() {
     WEB_PORT=$((10#$WEB_PORT))
     printf 'Register the exact OIDC redirect URI: https://%s/auth/callback/\n' "$FQDN"
     printf 'Use confidential web client, authorization code flow with PKCE and array-valued ID-token roles.\n'
-    printf 'OIDC provider: 1 = Microsoft Entra ID (app roles), 2 = generic OIDC (groups/roles).\n'
-    ask PROVIDER "Provider" 1 valid_choice_provider
-    ask OIDC_ISSUER "Exact HTTPS issuer from OIDC discovery metadata" "" valid_https
-    ask OIDC_CLIENT_ID "OIDC client ID" "" valid_value
-    ask OIDC_CLIENT_SECRET "OIDC client secret (hidden; use secret value, not secret ID)" "" valid_value 1
-    ask OIDC_SCOPES "OIDC scopes" "openid profile email" valid_scope
-    if [[ $PROVIDER == 1 ]]; then
-        ask OIDC_CLAIM "ID-token array claim" roles valid_value
-        ask TEACHER_ROLE "Teacher app role value" VMID.Teacher valid_value
-        ask ADMIN_ROLE "Admin app role value" VMID.Admin valid_value
+    printf 'OIDC provider: 1 = Microsoft Entra ID, 2 = generic OIDC, 3 = installed local Keycloak.\n'
+    provider_default=2
+    if [[ -f /opt/ucncloud-keycloak/ready ]]; then provider_default=3; fi
+    ask PROVIDER "Provider" "$provider_default" valid_choice_provider
+    OIDC_CA=""
+    OIDC_CA_CONTAINER=""
+    if [[ $PROVIDER == 3 ]]; then
+        load_keycloak_profile
+        if [[ -n $OIDC_CA ]]; then OIDC_CA_CONTAINER=/certs/oidc-ca-bundle.pem; fi
     else
-        ask OIDC_CLAIM "ID-token array claim" groups valid_value
-        ask TEACHER_ROLE "Teacher group/role value" ucncloud-teachers valid_value
-        ask ADMIN_ROLE "Admin group/role value" ucncloud-admins valid_value
+        ask OIDC_ISSUER "Exact HTTPS issuer from OIDC discovery metadata" "" valid_https
+        ask OIDC_CLIENT_ID "OIDC client ID" "" valid_value
+        ask OIDC_CLIENT_SECRET "OIDC client secret (hidden; use secret value, not secret ID)" "" valid_value 1
+        ask OIDC_SCOPES "OIDC scopes" "openid profile email" valid_scope
+        if [[ $PROVIDER == 1 ]]; then
+            ask OIDC_CLAIM "ID-token array claim" roles valid_value
+            ask TEACHER_ROLE "Teacher app role value" VMID.Teacher valid_value
+            ask ADMIN_ROLE "Admin app role value" VMID.Admin valid_value
+        else
+            ask OIDC_CLAIM "ID-token array claim" groups valid_value
+            ask TEACHER_ROLE "Teacher group/role value" ucncloud-teachers valid_value
+            ask ADMIN_ROLE "Admin group/role value" ucncloud-admins valid_value
+        fi
     fi
     [[ $TEACHER_ROLE != "$ADMIN_ROLE" ]] || die "Teacher/admin role values must differ."
     ask PVE_URL "Proxmox HTTPS URL (e.g. https://pve1.example.dk:8006)" "" valid_pve_url
@@ -346,8 +435,8 @@ main() {
         yesno "Do you accept the Let's Encrypt subscriber agreement?" || die "Terms not accepted."
         TLS_CERT=/etc/letsencrypt/live/$FQDN/fullchain.pem
         TLS_KEY=/etc/letsencrypt/live/$FQDN/privkey.pem
-        [[ ! -e /etc/letsencrypt/live/$FQDN && ! -e /etc/letsencrypt/renewal/$FQDN.conf && ! -e $HOOK && ! -L $HOOK ]] ||
-            die "Existing certificate or renewal hook found. Use an existing certificate instead."
+        [[ ! -e /etc/letsencrypt/live/$FQDN && ! -e /etc/letsencrypt/renewal/$FQDN.conf ]] ||
+            die "Existing certificate found. Use an existing certificate instead."
     fi
     printf '\nInstall location: %s\nURL: https://%s\nLocal port: %s\nProxmox: %s\nOIDC issuer: %s\n' \
         "$APP_DIR" "$FQDN" "$WEB_PORT" "$PVE_URL" "$OIDC_ISSUER"
@@ -394,6 +483,10 @@ main() {
         die "Nginx already contains this server name."
     fi
     if [[ $TLS_MODE == 1 ]]; then verify_cert; fi
+    if [[ -n $OIDC_CA ]]; then
+        openssl x509 -in "$OIDC_CA" -noout >/dev/null || die "Invalid OIDC CA PEM."
+        if grep -q 'PRIVATE KEY-----' "$OIDC_CA"; then die "OIDC CA file must not contain a private key."; fi
+    fi
     if [[ -n $PVE_CA ]]; then
         openssl x509 -in "$PVE_CA" -noout >/dev/null || die "Invalid Proxmox CA certificate."
         if grep -q -- 'PRIVATE KEY-----' "$PVE_CA"; then die "Proxmox CA file must not contain a private key."; fi
@@ -407,6 +500,11 @@ main() {
         die "Unexpected repository layout."
     install -d -m 0755 "$APP_DIR/certs"
     if [[ -n $PVE_CA ]]; then install -m 0644 "$PVE_CA" "$APP_DIR/certs/pve-root-ca.pem"; fi
+    if [[ -n $OIDC_CA ]]; then
+        # requests/Authlib need the system roots as well as the private SSO CA.
+        { cat /etc/ssl/certs/ca-certificates.crt; printf '\n'; cat "$OIDC_CA"; } > "$APP_DIR/certs/oidc-ca-bundle.pem"
+        chmod 0644 "$APP_DIR/certs/oidc-ca-bundle.pem"
+    fi
     DJANGO_KEY=$(openssl rand -hex 32)
     DB_PASSWORD=$(openssl rand -hex 32)
     (set -o noclobber; write_env > "$APP_DIR/.env")
@@ -451,10 +549,7 @@ main() {
     health_check --resolve "$FQDN:443:127.0.0.1" "${ca_args[@]}" "https://$FQDN/health/"
     if [[ $TLS_MODE == 2 ]]; then
         STEP="configure certificate renewal"
-        install -d -m 0755 "$(dirname "$HOOK")"
-        (set -o noclobber; printf '#!/bin/sh\nnginx -t && systemctl reload nginx\n' > "$HOOK")
-        chmod 0755 "$HOOK"
-        systemctl enable --now certbot.timer
+        setup_renewal
     fi
     SUCCESS=1
     log "Installation completed"
